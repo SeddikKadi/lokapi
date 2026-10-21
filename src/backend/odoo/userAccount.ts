@@ -12,7 +12,6 @@ export default abstract class UserAccount extends BridgeObject {
 
     abstract internalId: string
     abstract getAccounts(): Promise<any[]>
-    abstract getCurrencyId(): string
 
     /**
      * Plugin-specific identifier for this user account.
@@ -221,15 +220,11 @@ export default abstract class UserAccount extends BridgeObject {
      * @returns Array of PaymentRequest objects
      */
     public async getPaymentRequests(state: string[]): Promise<t.IPaymentRequest[]> {
-        const currencyId = this.getCurrencyId()
-        const backendType = this.internalId.split(':')[0]
-        const currency_uri = `${backendType}:${currencyId}`
-
         const requests = await this.lccApi.$get(
             '/payment_request/list-payment-requests',
             {
                 wallet_uri: this.internalId,
-                currency_uri: currency_uri,
+                currency_uri: this.parent.uri,
                 state: state,
             }
         )
@@ -250,14 +245,10 @@ export default abstract class UserAccount extends BridgeObject {
             )
         }
 
-        const currencyId = this.getCurrencyId()
-        const backendType = this.internalId.split(':')[0]
-        const currency_uri = `${backendType}:${currencyId}`
-
         const res = await this.lccApi.$post(
             '/payment_request/create-payment-request',
             {
-                currency_uri: currency_uri,
+                currency_uri: this.parent.uri,
                 creator_wallet_uri: this.internalId,
                 requests: requests.map(req => ({
                     sender_wallet_uri: req.sender_wallet_uri,
@@ -274,15 +265,11 @@ export default abstract class UserAccount extends BridgeObject {
     }
 
     public async getRecurrentContracts(state: string[]): Promise<t.IRecurrentContract[]> {
-        const currencyId = this.getCurrencyId()
-        const backendType = this.internalId.split(':')[0]
-        const currency_uri = `${backendType}:${currencyId}`
-
         const contracts = await this.lccApi.$get(
             '/payment_request_recurrent_contract/list-payment-request-recurrent-contracts',
             {
                 wallet_uri: this.internalId,
-                currency_uri: currency_uri,
+                currency_uri: this.parent.uri,
                 state: state,
             }
         )
@@ -307,14 +294,10 @@ export default abstract class UserAccount extends BridgeObject {
             )
         }
 
-        const currencyId = this.getCurrencyId()
-        const backendType = this.internalId.split(':')[0]
-        const currency_uri = `${backendType}:${currencyId}`
-
         const res = await this.lccApi.$post(
             '/payment_request_recurrent_contract/create-payment-request-recurrent-contract',
             {
-                currency_uri: currency_uri,
+                currency_uri: this.parent.uri,
                 creator_wallet_uri: this.internalId,
                 contracts: contracts.map(contract => ({
                     sender_wallet_uri: contract.sender_wallet_uri,
@@ -334,4 +317,103 @@ export default abstract class UserAccount extends BridgeObject {
         return res
     }
 
+}
+
+
+if (import.meta.vitest) {
+    const { describe, it, expect, vi } = import.meta.vitest
+
+    /**
+     * Specification: every payment request and recurring payment
+     * call tells the server which currency it is about by sending,
+     * as ``currency_uri``, the currency URI of the account's
+     * backend.  This must hold for any backend, including those
+     * that implement nothing beyond the ``UserAccount`` contract
+     * (as the Cyclos backend).
+     */
+
+    const CURRENCY_URI = 'cyclos://cyclos.example.com'
+
+    /**
+     * Account with only the members ``UserAccount`` requires, on a
+     * backend whose currency URI is ``CURRENCY_URI``.  Requests sent
+     * to the administrative backend are recorded on ``odoo``.
+     */
+    function makeAccount () {
+        const odoo = {
+            $get: vi.fn(async (): Promise<any> => []),
+            $post: vi.fn(async (): Promise<any> => [1]),
+            $delete: vi.fn(async (): Promise<any> => true),
+        }
+        const backend = {
+            uri: CURRENCY_URI,
+            internalId: 'cyclos:cyclos.example.com',
+        }
+        class MinimalUserAccount extends UserAccount {
+            internalId = 'cyclos:cyclos.example.com:alice'
+            ident = 'alice'
+            async getAccounts () { return [] }
+        }
+        const account = new MinimalUserAccount(
+            { odoo }, backend,
+            { active: true, is_payment_request_allowed: true },
+        )
+        return { account, odoo }
+    }
+
+    function sentCurrencyUri (request: any) {
+        return request.mock.calls[0][1].currency_uri
+    }
+
+    const paymentRequest = {
+        sender_wallet_uri: 'cyclos:cyclos.example.com:alice',
+        receiver_wallet_uri: 'cyclos:cyclos.example.com:bob',
+        amount: 10,
+    }
+
+    describe('currency sent with payment request calls', () => {
+
+        it('is the backend currency URI when listing payment requests', async () => {
+            const { account, odoo } = makeAccount()
+            await account.getPaymentRequests(['open'])
+            expect(sentCurrencyUri(odoo.$get)).toBe(CURRENCY_URI)
+        })
+
+        it('is the backend currency URI when creating payment requests', async () => {
+            const { account, odoo } = makeAccount()
+            await account.createPaymentRequest([paymentRequest])
+            expect(sentCurrencyUri(odoo.$post)).toBe(CURRENCY_URI)
+        })
+
+        it('is the backend currency URI when updating a payment request', async () => {
+            const { account, odoo } = makeAccount()
+            const request = new PaymentRequest({ odoo }, account, { id: 7 })
+            await request.cancel()
+            expect(sentCurrencyUri(odoo.$post)).toBe(CURRENCY_URI)
+        })
+
+        it('is the backend currency URI when listing recurring payments', async () => {
+            const { account, odoo } = makeAccount()
+            await account.getRecurrentContracts(['open'])
+            expect(sentCurrencyUri(odoo.$get)).toBe(CURRENCY_URI)
+        })
+
+        it('is the backend currency URI when creating recurring payments', async () => {
+            const { account, odoo } = makeAccount()
+            await account.createRecurrentContract([{
+                ...paymentRequest,
+                date_start: '2026-11-01',
+                recurring_rule_type: 'monthly' as t.RecurringRuleType,
+                recurring_interval: 1,
+            }])
+            expect(sentCurrencyUri(odoo.$post)).toBe(CURRENCY_URI)
+        })
+
+        it('is the backend currency URI when deleting a recurring payment', async () => {
+            const { account, odoo } = makeAccount()
+            const contract = new RecurrentContract({ odoo }, account, { id: 7 })
+            await contract.delete()
+            expect(sentCurrencyUri(odoo.$delete)).toBe(CURRENCY_URI)
+        })
+    })
 }
