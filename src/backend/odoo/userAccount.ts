@@ -235,8 +235,8 @@ export default abstract class UserAccount extends BridgeObject {
 
     /**
      * Paid top-ups whose credit failed, bound to this admin wallet: each
-     * gives the reason of the failure. An admin backend that does not
-     * list them gives none.
+     * gives the reason of the failure and whether it can be retried. An
+     * admin backend that does not list them gives none.
      */
     public async getCreditRequestsInError (): Promise<t.ICreditRequest[]> {
         if (!(await this.hasCreditRequestValidationRights())) {
@@ -761,7 +761,7 @@ if (import.meta.vitest) {
         it('binds credit requests in error to the selected admin wallet', async () => {
             const { account, backend, odoo } = adminAccount()
             const row = { credit_id: 1, state: 'error', error_message: 'No gas',
-                monujo_backend: ['comchain:Test', 'bbbb'] }
+                retry_allowed: true, monujo_backend: ['comchain:Test', 'bbbb'] }
             odoo.$get.mockResolvedValue([row])
             expect(await account.getCreditRequestsInError()).toHaveLength(1)
             expect(odoo.$get.mock.calls[0][0]).toBe('/credit-request/in-error')
